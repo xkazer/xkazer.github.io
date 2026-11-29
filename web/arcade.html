@@ -1,0 +1,74 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="shortcut icon" href="favicon.ico" type="image/x-icon">
+  <link rel="stylesheet" type="text/css" href="css/main.css?v=1">
+  <link rel="stylesheet" type="text/css" href="css/tool.css?v=1">
+  <link rel="stylesheet" type="text/css" href="css/arcade.css?v=3">
+  <title>街机 - xkazer</title>
+</head>
+<body>
+  <div class="tool-page">
+    <header class="tool-head">
+      <a class="back" href="index.html#fun">&larr; 返回</a>
+      <h1>街机</h1>
+    </header>
+
+    <main class="tool-card arcade-card">
+      <section id="arcPick">
+        <p class="desc">加载本地 <code>.zip</code> 街机 ROM（CPS1），在浏览器中运行。文件仅在本地读取，不会上传到服务器。</p>
+        <div class="arc-grid" id="arcGrid"></div>
+        <div id="arcDrop" class="file-drop" tabindex="0" role="button" aria-label="选择 ROM 文件">
+          <div class="drop-title">点击选择或拖入 .zip 文件</div>
+          <div class="drop-sub">内置 ROM 校验表会自动识别 romset（如 <code>dino</code>、<code>wofr1</code>），文件名无需改名</div>
+        </div>
+        <input id="arcFile" type="file" accept=".zip" hidden>
+        <div class="row arc-bios">
+          <span class="name">BIOS</span>
+          <input id="arcBios" class="inp" readonly placeholder="可选，例如 pgm.zip / neogeo.zip">
+          <button type="button" id="arcBiosPick" class="btn ghost sm">选择</button>
+        </div>
+        <input id="arcBiosFile" type="file" accept=".zip" hidden>
+        <div class="row arc-romset" id="arcRomsetRow" hidden>
+          <span class="name">romset</span>
+          <input id="arcRomset" class="inp" placeholder="例如 dino" spellcheck="false" autocomplete="off">
+          <button type="button" id="arcStart" class="btn sm">开始</button>
+        </div>
+        <div id="arcStatus" class="status" role="status"></div>
+        <p class="desc arc-keys">
+          默认按键：<b>W A S D</b> 移动，<b>J</b> / <b>K</b> 攻击，<b>5</b> 投币，<b>Enter</b> 开始；六键游戏另有 <b>U I O P</b>。
+          可在模拟器菜单的"控制"中修改键位；手机端使用屏幕虚拟按键。
+        </p>
+        <p class="desc arc-tip">
+          当前内置街机内核 fbneo，并内置 dino（恐龙快打）、wof / wofr1（三国志II 吞食天地）的 ROM 校验表。
+          其他街机游戏（如 punisher 惩罚者）可手动填写 romset 短名后启动。
+          需要 BIOS 的游戏（NeoGeo 的《拳皇》、IGS PGM 的《三国战纪》等）请先在 BIOS 处选择对应的 zip
+          （如 <code>neogeo.zip</code>、<code>pgm.zip</code>）再开始。
+        </p>
+      </section>
+
+      <section id="arcPlay" hidden>
+        <div class="bar arc-bar">
+          <strong id="arcName" class="arc-name"></strong>
+          <button type="button" id="arcReload" class="btn ghost sm">更换游戏</button>
+        </div>
+        <div class="arc-stage"><div id="game"></div></div>
+        <details class="arc-logbox" id="arcLogBox" hidden>
+          <summary>内核日志（排查启动问题用）</summary>
+          <pre id="arcLog"></pre>
+          <button type="button" id="arcLogCopy" class="btn ghost sm">复制日志</button>
+        </details>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener">粤ICP备2022072679号-1</a>
+    </footer>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="js/arcade.js?v=5"></script>
+</body>
+</html>

@@ -19,6 +19,7 @@
   ];
   var FUN = [
     { name: '红白机ROM加载', href: 'nes.html' },
+    { name: '街机ROM加载', href: 'arcade.html' },
     { name: '2048', href: '2048.html' },
     { name: '贪食蛇', href: 'snake.html' },
     { name: '俄罗斯方块', href: 'tetris.html' }
