@@ -39,6 +39,11 @@
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
     th, td { padding: 8px 10px; border-bottom: 1px solid #e2ecfb; text-align: left; }
     th { font-size: 11px; font-weight: 600; letter-spacing: .08em; color: var(--text-muted); }
+    th.sortable { cursor: pointer; user-select: none; -webkit-user-select: none; }
+    th.sortable:hover, th.sortable:focus-visible { color: var(--blue-700); outline: none; }
+    th.sortable:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
+    th .arrow { margin-left: 3px; font-size: 9px; color: var(--blue-700); }
+    th .arrow.off { color: #cfdcf2; }
     td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
     td.path { word-break: break-all; }
     tbody tr:hover { background: rgba(230, 240, 254, .6); }
@@ -124,24 +129,80 @@
         });
       }
 
-      function renderPages(d) {
+      /* ---- 页面排行：可点击表头切换排序 ---- */
+      // 顺序与表格列一致；key 同时也是接口 ?sort= 的取值
+      var PAGE_COLS = [
+        { key: 'today', label: '今日', cls: 'num' },
+        { key: 'pv', label: '累计', cls: 'num' },
+        { key: 'last', label: '最近', cls: '' }
+      ];
+
+      var sortState = { key: 'pv', dir: -1 };   // dir: -1 降序 / 1 升序，默认沿用「累计从大到小」
+      var rows = [];                            // 服务端返回的原始顺序，排序只在渲染时做
+      var reqSeq = 0;                           // 请求序号，丢弃过期的校准结果
+
+      function cmpRows(key, dir) {
+        return function (a, b) {
+          var d;
+          if (key === 'last') {
+            d = String(a.last || '').localeCompare(String(b.last || ''));
+          } else {
+            d = (a[key] || 0) - (b[key] || 0);
+          }
+          if (d !== 0) return d * dir;
+          // 并列时与后端 ORDER BY 保持一致：先累计、再路径，避免顺序抖动
+          if (key !== 'pv' && b.pv !== a.pv) return b.pv - a.pv;
+          return a.page < b.page ? -1 : a.page > b.page ? 1 : 0;
+        };
+      }
+
+      function toggleSort(key) {
+        if (sortState.key === key) sortState.dir = -sortState.dir;
+        else { sortState.key = key; sortState.dir = -1; }
+        renderPages();      // 先用已有数据本地排好，切换没有等待感
+        fetchStats(true);   // 再拉一次校准「前 100」的截断范围，失败就静默沿用本地结果
+      }
+
+      function renderPages() {
         tableEl.textContent = '';
-        if (!d.pages.length) {
+        if (!rows.length) {
           tableEl.appendChild(node('div', 'empty', '还没有数据'));
           return;
         }
+        var list = rows.slice().sort(cmpRows(sortState.key, sortState.dir));
+
         var table = node('table');
         var thead = node('thead');
         var hr = node('tr');
-        hr.appendChild(node('th', '', '页面'));
-        hr.appendChild(node('th', 'num', '今日'));
-        hr.appendChild(node('th', 'num', '累计'));
-        hr.appendChild(node('th', '', '最近'));
+        var th0 = node('th', '', '页面');
+        th0.setAttribute('scope', 'col');
+        hr.appendChild(th0);
+        PAGE_COLS.forEach(function (col) {
+          var active = col.key === sortState.key;
+          // role 保持 columnheader，否则 aria-sort 会失效
+          var th = node('th', (col.cls ? col.cls + ' ' : '') + 'sortable', col.label);
+          th.setAttribute('scope', 'col');
+          th.setAttribute('aria-sort', active ? (sortState.dir < 0 ? 'descending' : 'ascending') : 'none');
+          th.tabIndex = 0;
+          th.title = active ? '点击反转排序' : '点击按「' + col.label + '」排序';
+          var arrow = node('span', 'arrow' + (active ? '' : ' off'),
+            active ? (sortState.dir < 0 ? '▼' : '▲') : '▼');
+          arrow.setAttribute('aria-hidden', 'true');   // 箭头只是视觉提示，不进可读名称
+          th.appendChild(arrow);
+          th.addEventListener('click', function () { toggleSort(col.key); });
+          th.addEventListener('keydown', function (ev) {
+            if (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Spacebar') {
+              ev.preventDefault();
+              toggleSort(col.key);
+            }
+          });
+          hr.appendChild(th);
+        });
         thead.appendChild(hr);
         table.appendChild(thead);
 
         var tbody = node('tbody');
-        d.pages.forEach(function (x) {
+        list.forEach(function (x) {
           var tr = node('tr');
           tr.appendChild(node('td', 'path', x.page));
           tr.appendChild(node('td', 'num', x.today));
@@ -160,20 +221,30 @@
         tableEl.appendChild(node('div', 'empty', msg));
       }
 
-      fetch('/api/visit/stats', { cache: 'no-store', headers: { 'Accept': 'application/json' } })
-        .then(function (r) {
-          if (!r.ok) throw new Error('http ' + r.status);
-          return r.json();
-        })
-        .then(function (d) {
-          if (!d || !d.total || !Array.isArray(d.pages)) throw new Error('bad payload');
-          renderKpis(d);
-          renderDays(d);
-          renderPages(d);
-        })
-        .catch(function () {
-          fail('统计接口不可用（静态托管环境没有 /api/visit）');
-        });
+      // silent：后台校准，失败不打断当前视图
+      function fetchStats(silent) {
+        var seq = ++reqSeq;
+        var url = '/api/visit/stats?sort=' + encodeURIComponent(sortState.key);
+        fetch(url, { cache: 'no-store', headers: { 'Accept': 'application/json' } })
+          .then(function (r) {
+            if (!r.ok) throw new Error('http ' + r.status);
+            return r.json();
+          })
+          .then(function (d) {
+            if (seq !== reqSeq) return;             // 期间又切换了排序，丢弃旧结果
+            if (!d || !d.total || !Array.isArray(d.pages)) throw new Error('bad payload');
+            renderKpis(d);
+            renderDays(d);
+            rows = d.pages;
+            renderPages();
+          })
+          .catch(function () {
+            if (seq !== reqSeq || silent) return;
+            fail('统计接口不可用（静态托管环境没有 /api/visit）');
+          });
+      }
+
+      fetchStats(false);
     })();
   </script>
 </body>

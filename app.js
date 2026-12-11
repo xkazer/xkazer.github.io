@@ -150,6 +150,21 @@ function normalizePage(raw) {
  */
 let visitStore = null;
 
+/* 页面排行的排序白名单。
+ * 键名对外暴露（?sort=today），值只用于拼 ORDER BY 子句，
+ * 外部传入的字符串永远不会进入 SQL，避免注入。
+ * 次级排序固定为「累计 → 路径」，保证并列时顺序稳定、刷新不跳。 */
+const PAGE_SORTS = {
+  pv: 'pv DESC, page ASC',
+  today: 'today DESC, pv DESC, page ASC',
+  last: 'last DESC, pv DESC, page ASC',
+};
+
+function pageSortKey(raw) {
+  const key = String(raw == null ? '' : raw).trim();
+  return Object.prototype.hasOwnProperty.call(PAGE_SORTS, key) ? key : 'pv';
+}
+
 function createSqliteStore(file) {
   const { DatabaseSync } = require('node:sqlite');
   const db = new DatabaseSync(file);
@@ -176,7 +191,8 @@ function createSqliteStore(file) {
   const todayStmt = db.prepare(
     'SELECT COUNT(*) AS pv, COUNT(DISTINCT visitor) AS uv FROM hits WHERE bot = 0 AND day = ?'
   );
-  const pagesStmt = db.prepare(`
+  // 每种排序各预编译一条：LIMIT 100 跟着所选列走，今日榜就不会被累计榜截断漏掉
+  const pagesStmtOf = (orderBy) => db.prepare(`
     SELECT page,
            COUNT(*) AS pv,
            SUM(CASE WHEN day = ? THEN 1 ELSE 0 END) AS today,
@@ -184,9 +200,11 @@ function createSqliteStore(file) {
       FROM hits
      WHERE bot = 0
   GROUP BY page
-  ORDER BY pv DESC
+  ORDER BY ${orderBy}
      LIMIT 100
   `);
+  const pagesStmts = Object.create(null);
+  for (const key of Object.keys(PAGE_SORTS)) pagesStmts[key] = pagesStmtOf(PAGE_SORTS[key]);
   const daysStmt = db.prepare(`
     SELECT day, COUNT(*) AS pv, COUNT(DISTINCT visitor) AS uv
       FROM hits
@@ -199,12 +217,13 @@ function createSqliteStore(file) {
   return {
     add(row) { insertStmt.run(row.ts, row.day, row.page, row.visitor, row.bot); },
     prune(cutoff) { pruneStmt.run(cutoff); },
-    stats(day) {
+    stats(day, sort) {
       const empty = { pv: 0, uv: 0 };
+      const stmt = pagesStmts[sort] || pagesStmts.pv;
       return {
         total: totalStmt.get() || empty,
         today: todayStmt.get(day) || empty,
-        pages: pagesStmt.all(day),
+        pages: stmt.all(day),
         days: daysStmt.all(),
       };
     },
@@ -286,8 +305,9 @@ function num(v) {
 }
 
 /**
- * GET /api/visit/stats
+ * GET /api/visit/stats?sort=pv|today|last
  * 从库里聚合：全站今日/累计、最近 14 天、页面排行。
+ * sort 决定页面排行的维度（也只影响这一个列表），未知值退回 pv。
  * 只读，不计数，也不做跨域（只给同源的 stats.html 用）。
  */
 function handleVisitStats(req, res) {
@@ -296,8 +316,9 @@ function handleVisitStats(req, res) {
     replyJson(res, 405, { error: 'Method Not Allowed' }, null, extra);
     return;
   }
+  const sort = pageSortKey(new URLSearchParams(String(req.url).split('?')[1] || '').get('sort'));
   if (!visitStore) {
-    replyJson(res, 200, { today: { pv: 0, uv: 0 }, total: { pv: 0, uv: 0 }, days: [], pages: [], disabled: true }, null, extra);
+    replyJson(res, 200, { today: { pv: 0, uv: 0 }, total: { pv: 0, uv: 0 }, days: [], pages: [], sort, disabled: true }, null, extra);
     return;
   }
 
@@ -306,7 +327,7 @@ function handleVisitStats(req, res) {
   let s = { total: empty, today: empty, pages: [], days: [] };
 
   try {
-    s = visitStore.stats(day);
+    s = visitStore.stats(day, sort);
   } catch (err) {
     console.warn('[visit] 查询统计失败: ' + err.message);
   }
@@ -316,6 +337,7 @@ function handleVisitStats(req, res) {
     total: { pv: num(s.total.pv), uv: num(s.total.uv) },
     days: s.days.slice().reverse().map((d) => ({ day: d.day, pv: num(d.pv), uv: num(d.uv) })),
     pages: s.pages.map((p) => ({ page: p.page, pv: num(p.pv), today: num(p.today), last: p.last || '' })),
+    sort,
   }, null, extra);
 }
 
