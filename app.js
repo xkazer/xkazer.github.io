@@ -50,6 +50,21 @@ if (!fs.existsSync(DATA_DIR)) {
 const WEB_DIR_REAL = fs.realpathSync(WEB_DIR);
 const UPLOAD_DIR_REAL = fs.realpathSync(UPLOAD_DIR);
 
+// 旧版个人主页的屏蔽名单：整个 /doc 目录 + /home.html。
+// 用 realpath 之后的真实路径判断，这样编码路径（%64oc）、重复斜杠、
+// 大小写变体（不敏感文件系统上 /DOC/me.html）和 .. 穿越都绕不过去。
+const BLOCKED_DIRS = [path.join(WEB_DIR_REAL, 'doc')].map((p) => p.toLowerCase());
+const BLOCKED_FILES = new Set([path.join(WEB_DIR_REAL, 'home.html').toLowerCase()]);
+
+function isBlockedPath(resolvedPath) {
+  const p = resolvedPath.toLowerCase();
+  if (BLOCKED_FILES.has(p)) return true;
+  for (const dir of BLOCKED_DIRS) {
+    if (p === dir || p.startsWith(dir + path.sep)) return true;
+  }
+  return false;
+}
+
 // MIME类型
 const MIME_TYPES = {
   // 文本
@@ -401,6 +416,11 @@ function handleRequest(req, res) {
   // 解析软链后再校验一次，并确认是普通文件（目录请求必须走 404，否则读目录会抛 EISDIR 崩进程）
   fs.realpath(realPath, (err, resolvedPath) => {
     if (err || !isInside(WEB_DIR_REAL, resolvedPath)) {
+      page_404(req, res, urlPath);
+      return;
+    }
+    // 旧版个人主页按「不存在」处理，也不计入访问统计，避免排行榜里继续出现旧页面
+    if (isBlockedPath(resolvedPath)) {
       page_404(req, res, urlPath);
       return;
     }
