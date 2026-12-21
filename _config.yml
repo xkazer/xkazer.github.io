@@ -1,0 +1,6 @@
+# GitHub Pages 发布排除项：被排除的路径不会生成到 _site，访问会返回 404。
+# 注意：app.js 里的屏蔽只对 Node 服务生效，GitHub Pages 是纯静态托管，
+# 只能通过这里的 exclude 让旧版个人主页不再发布。
+exclude:
+  - web/doc
+  - web/home.html
