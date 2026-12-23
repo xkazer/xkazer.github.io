@@ -868,8 +868,9 @@
         halo.material.opacity = (active ? 0.5 : 0.34) + Math.sin(time * 1.6) * 0.05;
         frameMat.opacity = 0.7 + Math.sin(time * 1.5) * 0.12;
 
+        // 两块 1024 级画布重绘 + 贴图上传是全屋最重的动态内容：进房 5Hz，路过时 1.6Hz 够看
         acc += dt;
-        if (acc > 0.1) {
+        if (acc > (active ? 0.2 : 0.6)) {
           acc = 0;
           drawHolo(time);
           drawBoard(time);
@@ -1216,6 +1217,7 @@
     cab.add(dome);
     var crystal = new T.Mesh(new T.IcosahedronGeometry(0.072, 0), H.matEmissive(0x7fd8ff, 0.9));
     crystal.position.set(0.42, 1.24, 0.02);
+    crystal.userData.noBatch = true;            // 运行期会自转，不能合进静态网格
     cab.add(crystal);
 
     var shipStand = new T.Mesh(new T.CylinderGeometry(0.09, 0.105, 0.03, 18), mats.darkMetal);
@@ -2857,6 +2859,7 @@
     var debrisMat = new T.MeshStandardMaterial({ color: 0xbfc9d6, roughness: 0.8, metalness: 0.1 });
     waypoints.forEach(function (w) {
       var d = H.box(0.14, 0.1, 0.12, debrisMat, w.x + 0.5, 0.05, w.z + 0.4);
+      d.userData.noBatch = true;                // 机器人会缩放/移动它，保持独立网格
       scene.add(d);
       w.debris = d;
       w.pickT = 0;

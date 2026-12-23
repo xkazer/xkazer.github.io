@@ -1274,13 +1274,130 @@
     { zone: 'living',  ax: 4.4, az: -8.0, live: 17 }
   ];
 
+  /* ---- 静态合批：同房间、同材质的静态网格合成一个，把 draw call 从上千压到几百 ----
+   * 只收「不透明 MeshStandardMaterial」的静态网格：透明物体有排序要求，
+   * Basic 灯带 / 屏幕、Shader 幕墙、标记了 userData.noBatch 的运行期动画网格一律保持原样。
+   * 两层：先递归合并每个 Group 内部的直接子网格（合进去的网格仍继承所属 Group 的位移/旋转），
+   * 再按区域剔除分组 + 4m 网格单元合并场景顶层网格。 */
+  function canMerge(o) {
+    if (!o.isMesh || o.userData.noBatch) return false;
+    var m = o.material;
+    if (!m || Array.isArray(m)) return false;
+    if (!m.isMeshStandardMaterial || m.isMeshPhysicalMaterial) return false;
+    if (m.transparent || m.opacity < 1 || m.depthWrite === false) return false;
+    var g = o.geometry;
+    return !!(g && g.attributes && g.attributes.position && g.attributes.normal && g.attributes.uv);
+  }
+
+  // parent：合并结果挂载的父节点。按「相对父节点的局部矩阵」烘焙，
+  // 这样 Group 整体移动/旋转（门扇、机器人、摇椅）时合并网格仍跟着动。
+  function mergeMeshes(arr, parent) {
+    var i, j, totalV = 0, totalI = 0;
+    for (i = 0; i < arr.length; i++) {
+      var ge = arr[i].geometry;
+      var vc = ge.attributes.position.count;
+      totalV += vc;
+      totalI += ge.index ? ge.index.count : vc;
+    }
+    var pos = new Float32Array(totalV * 3);
+    var nor = new Float32Array(totalV * 3);
+    var uvs = new Float32Array(totalV * 2);
+    var idx = totalV > 65535 ? new Uint32Array(totalI) : new Uint16Array(totalI);
+    var vo = 0, io = 0, v = new T.Vector3(), nm = new T.Matrix3();
+    for (i = 0; i < arr.length; i++) {
+      var o = arr[i], g = o.geometry;
+      var lm = o.matrix;
+      nm.getNormalMatrix(lm);
+      var p = g.attributes.position, n = g.attributes.normal, u = g.attributes.uv;
+      for (j = 0; j < p.count; j++) {
+        v.fromBufferAttribute(p, j).applyMatrix4(lm);
+        pos[(vo + j) * 3] = v.x; pos[(vo + j) * 3 + 1] = v.y; pos[(vo + j) * 3 + 2] = v.z;
+        v.fromBufferAttribute(n, j).applyMatrix3(nm).normalize();
+        nor[(vo + j) * 3] = v.x; nor[(vo + j) * 3 + 1] = v.y; nor[(vo + j) * 3 + 2] = v.z;
+        uvs[(vo + j) * 2] = u.getX(j); uvs[(vo + j) * 2 + 1] = u.getY(j);
+      }
+      var gi = g.index;
+      if (gi) {
+        for (j = 0; j < gi.count; j++) idx[io + j] = gi.getX(j) + vo;
+        io += gi.count;
+      } else {
+        for (j = 0; j < p.count; j++) idx[io + j] = vo + j;
+        io += p.count;
+      }
+      vo += p.count;
+    }
+    var geo = new T.BufferGeometry();
+    geo.setAttribute('position', new T.BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new T.BufferAttribute(nor, 3));
+    geo.setAttribute('uv', new T.BufferAttribute(uvs, 2));
+    geo.setIndex(new T.BufferAttribute(idx, 1));
+    geo.computeBoundingBox();
+    geo.computeBoundingSphere();
+    var first = arr[0];
+    var mesh = new T.Mesh(geo, first.material);
+    mesh.castShadow = first.castShadow;
+    mesh.receiveShadow = first.receiveShadow;
+    mesh.matrixAutoUpdate = false;
+    for (i = 0; i < arr.length; i++) {
+      if (arr[i].parent) arr[i].parent.remove(arr[i]);
+    }
+    parent.add(mesh);
+    return mesh;
+  }
+
+  // 场景顶层按 4m 网格切块再合并：保住视锥剔除的粒度，否则整屋一个大包围盒永远「在视野里」
+  var BATCH_CELL = 4;
+  var batchBB = new T.Box3(), batchC = new T.Vector3();
+
+  function batchItems(items, flags, parent) {
+    var buckets = {};
+    var out = [], outFlags = [];
+    var useCell = parent === H.scene;
+    for (var i = 0; i < items.length; i++) {
+      var o = items[i];
+      if (!flags[i] || !canMerge(o)) { out.push(o); outFlags.push(flags[i]); continue; }
+      var k = o.material.uuid + '|' + (o.castShadow ? 1 : 0) + (o.receiveShadow ? 1 : 0);
+      if (useCell) {
+        batchBB.setFromObject(o).getCenter(batchC);
+        k += '|' + Math.floor(batchC.x / BATCH_CELL) + '|' + Math.floor(batchC.z / BATCH_CELL);
+      }
+      if (!buckets[k]) buckets[k] = [];
+      buckets[k].push(i);
+    }
+    Object.keys(buckets).forEach(function (k) {
+      var ids = buckets[k];
+      if (ids.length < 2) {
+        out.push(items[ids[0]]); outFlags.push(flags[ids[0]]);
+        return;
+      }
+      var arr = ids.map(function (n) { return items[n]; });
+      var merged = mergeMeshes(arr, parent);
+      out.push(merged); outFlags.push(true);
+    });
+    return { items: out, flags: outFlags };
+  }
+
+  // 递归合并 Group 内部的直接子网格（先处理子 Group）
+  function batchGroup(g) {
+    var kids = g.children.slice();
+    var items = [], flags = [];
+    for (var i = 0; i < kids.length; i++) {
+      var c = kids[i];
+      if (c.isGroup) batchGroup(c);
+      else if (c.isMesh) { items.push(c); flags.push(c.visible); }
+    }
+    if (items.length > 1) batchItems(items, flags, g);
+  }
+
   H.cull = (function () {
     var groups = [], live = {}, ready = false;
 
     function init() {
       if (ready) return;
-      var kids = H.scene.children, start = H.shell.mark || 0;
+      H.scene.updateMatrixWorld(true);
+      var kids = H.scene.children.slice(), start = H.shell.mark || 0;
       var i, j;
+      var loose = [], looseFlags = [];
       for (i = 0; i < CULL_DEF.length; i++) {
         var d = CULL_DEF[i];
         groups.push({
@@ -1290,22 +1407,41 @@
         });
         live[d.zone] = true;
       }
-      for (i = start; i < kids.length; i++) {
+      for (i = 0; i < kids.length; i++) {
+        if (kids[i].isGroup) batchGroup(kids[i]);
+      }
+      H.scene.updateMatrixWorld(true);
+      for (i = 0; i < kids.length; i++) {
         var o = kids[i];
-        if (o.isLight || !(o.isMesh || o.isGroup || o.isPoints)) continue;
-        var bb = new T.Box3();
-        try { bb.setFromObject(o); } catch (e) { continue; }
-        if (bb.isEmpty() || !isFinite(bb.min.x) || !isFinite(bb.max.z)) continue;
-        for (j = 0; j < groups.length; j++) {
-          var r = groups[j].def.rect;
-          if (!r) continue;
-          if (bb.min.x >= r[0] && bb.max.x <= r[1] && bb.min.z >= r[2] && bb.max.z <= r[3]) {
-            groups[j].items.push(o);
-            groups[j].flags.push(o.visible);
-            break;
+        var bb = null;
+        if (o.isMesh || o.isGroup) {
+          bb = new T.Box3();
+          try { bb.setFromObject(o); } catch (e) { continue; }
+          if (bb.isEmpty() || !isFinite(bb.min.x) || !isFinite(bb.max.z)) continue;
+        }
+        var hit = -1;
+        if (i >= start && bb) {
+          for (j = 0; j < groups.length; j++) {
+            var r = groups[j].def.rect;
+            if (!r) continue;
+            if (bb.min.x >= r[0] && bb.max.x <= r[1] && bb.min.z >= r[2] && bb.max.z <= r[3]) { hit = j; break; }
           }
         }
+        if (hit >= 0) {
+          groups[hit].items.push(o);
+          groups[hit].flags.push(o.visible);
+        } else if (o.isMesh || o.isGroup) {
+          loose.push(o); looseFlags.push(o.visible);
+        }
       }
+      for (i = 0; i < groups.length; i++) {
+        var g = groups[i];
+        if (!g.items.length) continue;
+        var parted = batchItems(g.items, g.flags, H.scene);
+        g.items = parted.items;
+        g.flags = parted.flags;
+      }
+      batchItems(loose, looseFlags, H.scene);
       ready = true;
     }
 
